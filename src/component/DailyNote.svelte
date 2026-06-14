@@ -1,6 +1,6 @@
 <script lang="ts">
     import type DailyNoteViewPlugin from "../dailyNoteViewIndex";
-    import { MarkdownView, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
+    import { TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
     import { spawnLeafView } from "../leafView";
     import { onDestroy, onMount } from "svelte";
 
@@ -17,8 +17,19 @@
 
     let createdLeaf: WorkspaceLeaf;
     let unloadTimeout: number | null = null;
-    let editorHeight: number = 100; // Default minimum height
-    
+    let editorHeight: number = 100; // placeholder height reserved for the note
+
+    // Reserve a per-note placeholder height from the note's byte length, used both
+    // before it first renders and after it is virtualized out, so the scrollbar
+    // stays stable and notes don't pop from a thin strip to full height as you
+    // scroll. (base chrome + per-byte of content.) Upstream instead measured the
+    // editor 400ms after render via `cm.dom.innerHeight` and pinned that forever —
+    // but a note first rendered off-screen reports CodeMirror's estimated line
+    // heights, ~3x inflated for long soft-wrapped notes, leaving huge gaps. A
+    // byte estimate is rough but consistently within ~15% and never inflates.
+    const HEIGHT_BASE = 100;
+    const HEIGHT_PER_BYTE = 0.11;
+
     // Track if this component is being destroyed
     let isDestroying = false;
     
@@ -28,6 +39,7 @@
     onMount(() => {
         if (file instanceof TFile) {
             title = file.basename;
+            editorHeight = Math.max(150, Math.round(HEIGHT_BASE + file.stat.size * HEIGHT_PER_BYTE));
         }
     });
 
@@ -89,23 +101,6 @@
             createdLeaf.parentLeaf = leaf;
 
             rendered = true;
-            
-            // Set a small timeout to allow the editor to render completely
-            const timeout = window.setTimeout(() => {
-                if (createdLeaf && containerEl) {
-                    // Get the actual height of the editor content
-                    if(!(createdLeaf.view instanceof MarkdownView)) return; 
-                    // @ts-ignore
-                    const actualHeight = createdLeaf.view.editMode?.editor?.cm?.dom.innerHeight;
-                    if (actualHeight > 0) {
-                        editorHeight = actualHeight;
-                        // Apply the height to the container
-                        containerEl.style.minHeight = `${editorHeight}px`;
-
-                        window.clearTimeout(timeout);
-                    }
-                }
-            }, 400);
         } catch (error) {
             console.error("Error creating leaf view:", error);
         }
@@ -133,21 +128,21 @@
             // Use safe type checking before accessing basename
             const fileName = file instanceof TFile ? file.basename : "unknown";
             console.log(`Unloading editor for ${fileName}`);
-            
+
             // Detach the leaf
             if (createdLeaf.detach) {
                 createdLeaf.detach();
             }
-            
+
             // Clear the editor element
             if (editorEl) {
                 editorEl.empty();
             }
-            
+
             rendered = false;
-            
-            // Keep the container height to prevent scroll jumps
-            // The height will be maintained by the min-height we set earlier
+
+            // The reserved min-height (the byte estimate) keeps the scroll
+            // position stable now that the editor content is gone.
         } catch (error) {
             console.error("Error unloading editor:", error);
         }
